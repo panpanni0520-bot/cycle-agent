@@ -1,6 +1,6 @@
 /* 经期状态助手 Service Worker：导航请求网络优先（保证更新），其余缓存优先（保证离线可用） */
 const CACHE = "cycle-v1";
-const SHELL = ["./", "index.html", "manifest.webmanifest", "apple-touch-icon.png", "icon-192.png", "icon-512.png"];
+const SHELL = ["./", "index.html", "manifest.webmanifest?v=2", "apple-touch-icon-v2.png", "icon-192-v2.png", "icon-512-v2.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
