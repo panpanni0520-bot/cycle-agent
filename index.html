@@ -319,10 +319,11 @@ footer.foot{text-align:center;color:var(--muted);font-size:12px;padding-top:8px;
     <p class="label">数据备份</p>
     <div class="data-row">
       <div class="btn-row">
-        <button class="btn ghost small" id="exportBtn">导出备份</button>
+        <button class="btn ghost small" id="exportBtn">复制备份</button>
         <button class="btn ghost small" id="importBtn">从备份恢复</button>
       </div>
-      <textarea id="dataBox" placeholder="导出的 JSON 会出现在这里，长按全选复制保存；恢复时把备份粘贴到这里再点「从备份恢复」" hidden></textarea>
+      <p class="sub" id="backupStatus" role="status" hidden></p>
+      <textarea id="dataBox" aria-label="备份内容" placeholder="在这里粘贴备份，再点「从备份恢复」" hidden></textarea>
     </div>
   </section>
 
@@ -342,12 +343,19 @@ function today(){ return dstr(new Date()); }
 function parse(s){ const [y,m,dd]=s.split("-").map(Number); return new Date(y,m-1,dd); }
 function diffDays(a,b){ return Math.round((parse(b)-parse(a))/DAY); } /* b - a */
 function fmtCN(s){ const [y,m,d]=s.split("-").map(Number); return y+"年"+m+"月"+d+"日"; }
+function escapeHTML(text){
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
 
 /* ================= 存储 ================= */
 const KEY="cycleCompanion.v1";
 function load(){ try{ return JSON.parse(localStorage.getItem(KEY)) || null; }catch(e){ return null; } }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(DB)); }catch(e){} }
+function save(data=DB){
+  try{ localStorage.setItem(KEY, JSON.stringify(data)); return true; }
+  catch(e){ return false; }
+}
 let DB = load() || { profile:{ avgCycle:28, periodLen:5 }, periods:[], checkins:[] };
+DB.checkins ??= [];
 
 /* ================= 周期算法 ================= */
 function sortedPeriods(){ return [...DB.periods].sort((a,b)=> a.start<b.start?-1:1); }
@@ -468,7 +476,9 @@ function renderAll(){
   const ps = sortedPeriods();
   const has = ps.length>0;
   $("#setupPanel").hidden = has;
-  ["heroPanel","advicePanel","checkinPanel","periodPanel","historyPanel","dataPanel"].forEach(id=> $("#"+id).hidden = !has);
+  ["heroPanel","advicePanel","checkinPanel","periodPanel","historyPanel"].forEach(id=> $("#"+id).hidden = !has);
+  $("#dataPanel").hidden = false;
+  $("#exportBtn").hidden = !has && !DB.checkins.length;
   if(!has) { renderAlerts(null); return; }
   recomputeProfile();
   const st = cycleState();
@@ -605,7 +615,7 @@ function renderHistory(){
   const cks=[...DB.checkins].sort((a,b)=> a.date<b.date?1:-1).slice(0,14);
   const lv=["","低","中","高"], lm=["","差","平","稳"], ld=["无","轻","明显"];
   $("#checkinList").innerHTML = cks.map(c=>
-    `<div class="ck-item"><span class="d">${c.date.slice(5)}</span><span class="s">精力${lv[c.energy]||"—"} · 情绪${lm[c.mood]||"—"} · 不适${ld[c.discomfort]||"—"}${c.symptoms.length? " · "+c.symptoms.join("、"):""}${c.note? " · "+c.note:""}</span></div>`
+    `<div class="ck-item"><span class="d">${c.date.slice(5)}</span><span class="s">精力${lv[c.energy]||"—"} · 情绪${lm[c.mood]||"—"} · 不适${ld[c.discomfort]||"—"}${c.symptoms.length? " · "+escapeHTML(c.symptoms.join("、")):""}${c.note? " · "+escapeHTML(c.note):""}</span></div>`
   ).join("") || `<p class="empty">还没有打卡</p>`;
 }
 $("#periodList").addEventListener("click",e=>{
@@ -635,18 +645,61 @@ function renderAlerts(st){
 }
 
 /* ================= 数据备份 ================= */
-$("#exportBtn").addEventListener("click",()=>{
-  const box=$("#dataBox"); box.hidden=false;
-  box.value=JSON.stringify(DB,null,2); box.focus(); box.select();
-});
-$("#importBtn").addEventListener("click",()=>{
-  const box=$("#dataBox");
-  if(box.hidden){ box.hidden=false; box.value=""; box.placeholder="把备份的 JSON 粘贴到这里，再点一次「从备份恢复」"; return; }
+function showBackupStatus(message){
+  const status=$("#backupStatus");
+  status.hidden=false;
+  status.textContent=message;
+}
+$("#exportBtn").addEventListener("click",async ()=>{
+  const backup=JSON.stringify(DB,null,2);
   try{
-    const d=JSON.parse(box.value);
-    if(d && Array.isArray(d.periods) && d.profile){ DB=d; save(); box.hidden=true; renderAll(); }
-    else box.placeholder="格式不对：需要包含 profile 和 periods 的备份文件。";
-  }catch(e){ box.placeholder="解析失败：请确认粘贴的是完整 JSON。"; }
+    await navigator.clipboard.writeText(backup);
+    $("#dataBox").hidden=true;
+    $("#dataBox").value="";
+    showBackupStatus("已复制。打开新版经期助手，点「从备份恢复」。");
+  }catch(e){
+    const box=$("#dataBox");
+    box.hidden=false;
+    box.value=backup;
+    box.focus();
+    box.select();
+    showBackupStatus("请长按文本框，复制完整备份。");
+  }
+});
+function parseBackup(text){
+  const data=JSON.parse(text);
+  const isDate=value=> typeof value==="string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const profile=data?.profile;
+  const checkins=data?.checkins ?? [];
+  if(!profile || typeof profile!=="object" || Array.isArray(profile)
+    || !Array.isArray(data.periods) || !data.periods.every(p=>p && isDate(p.start) && (!p.end || isDate(p.end)))
+    || !Array.isArray(checkins) || !checkins.every(c=>c && isDate(c.date) && Array.isArray(c.symptoms)
+      && c.symptoms.every(s=>typeof s==="string") && (c.note==null || typeof c.note==="string"))){
+    throw new Error("Invalid backup");
+  }
+  return {...data, checkins};
+}
+$("#importBtn").addEventListener("click",async ()=>{
+  const box=$("#dataBox");
+  let data;
+  try{
+    const text=box.hidden || !box.value.trim() ? await navigator.clipboard.readText() : box.value;
+    data=parseBackup(text);
+  }catch(e){
+    box.hidden=false;
+    showBackupStatus("请在文本框粘贴完整备份，再点「从备份恢复」。");
+    return;
+  }
+  if((DB.periods.length || DB.checkins.length) && !confirm("恢复备份会替换当前入口里的记录。确定恢复吗？")) return;
+  if(!save(data)){
+    showBackupStatus("手机未能保存记录。请保留原入口并稍后重试。");
+    return;
+  }
+  DB=data;
+  box.value="";
+  box.hidden=true;
+  renderAll();
+  showBackupStatus(`已恢复 ${DB.periods.length} 条经期记录和 ${DB.checkins.length} 条打卡。`);
 });
 
 /* ================= URL 导入（快捷指令反向导入历史） ================= */
